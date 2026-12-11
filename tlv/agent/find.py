@@ -159,17 +159,39 @@ def search(
     max_gap: float = 12,
     modalities: list[str] | None = None,
     within: Within | None = None,
+    selected_only: bool = False,
 ) -> dict[str, Any]:
     """Moments that may match the query, best first, unchecked. With `then`, each hit links one
     moment per step in order, each step starting within `max_gap` seconds of the one before. With
-    `within`, only hits overlapping its ranges of their video count."""
+    `within`, only hits overlapping its ranges of their video count. `selected_only` reads one
+    video's visual index without looking up people or other videos elsewhere in the collection."""
     then = list(then)
-    with closing(store.connect()) as db:
+    if selected_only:
+        if video_ids is None or len(video_ids) != 1 or then or within is not None or modalities != ["visual"]:
+            raise ValueError("Selected scene search needs exactly one video, visual modality and no sequence or clock.")
+        if not query.strip() or len(query) > 400 or not 1 <= limit <= 50:
+            raise ValueError("Selected scene search needs a description of 1 to 400 characters and 1 to 50 results.")
+    connection = store.connect(read_only=True) if selected_only else store.connect()
+    with closing(connection) as db:
+        if selected_only:
+            db.execute("BEGIN")
         videos = _videos(db, video_ids, within)
-        steps = _steps(db, query, then, None, split=False)
         titles = {v.video_id: v.title for v in videos}
-        candidates = _candidates(db, videos, steps, [plan.sense(s) for s in steps], max_gap, limit, modalities, within)
-    return {"query": query, "then": then, "results": [_hit(c, steps, titles) for c in candidates]}
+        if selected_only:
+            steps = [query]
+            corpus = retrieve.load(db, [v.video_id for v in videos])
+            if not corpus.spans or not corpus.frame_vectors.size:
+                raise ValueError("This selected video has no indexed visual embeddings. No word-only fallback was used.")
+            channels = frozenset(("frames", "captions", "screen words"))
+            [ranked] = retrieve.rank(db, corpus, [retrieve.Query(query, (), channels)])
+            candidates = rank_clips(ranked, limit)
+        else:
+            steps = _steps(db, query, then, None, split=False)
+            candidates = _candidates(db, videos, steps, [plan.sense(s) for s in steps], max_gap, limit, modalities, within)
+    result = {"query": query, "then": then, "results": [_hit(c, steps, titles) for c in candidates]}
+    if selected_only:
+        result.update(selected_only=True, video_ids=[v.video_id for v in videos])
+    return result
 
 
 def _hit(candidate: Candidate, steps: list[str], titles: dict[str, str]) -> dict[str, Any]:

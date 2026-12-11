@@ -45,11 +45,16 @@ def fit(lines: list[Line], chars: int) -> list[Line]:
 
 def videos(db: sqlite3.Connection, video_ids: Iterable[str] | None = None) -> list[Video]:
     """The named videos (every video when None), in the order asked. An unknown id raises."""
-    rows = db.execute("SELECT video_id, title, source, local_path, duration FROM videos ORDER BY added_at").fetchall()
+    wanted = None if video_ids is None else list(dict.fromkeys(video_ids))
+    query = "SELECT video_id, title, source, local_path, duration FROM videos"
+    if wanted is None:
+        rows = db.execute(query + " ORDER BY added_at").fetchall()
+        return [Video(*row) for row in rows]
+    if not wanted:
+        return []
+    placeholders = ",".join("?" for _ in wanted)
+    rows = db.execute(query + f" WHERE video_id IN ({placeholders})", wanted).fetchall()
     found = {row["video_id"]: Video(*row) for row in rows}
-    if video_ids is None:
-        return list(found.values())
-    wanted = list(dict.fromkeys(video_ids))
     missing = [v for v in wanted if v not in found]
     if missing:
         named = ", ".join(f'"{v}"' for v in missing)

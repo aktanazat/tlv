@@ -219,17 +219,21 @@ def indexes() -> list[str]:
     return sorted(path.stem for path in home().glob("*.db"))
 
 
-def connect(index: str | None = None) -> sqlite3.Connection:
-    """Opens the index's database ($TLV_HOME/<index>.db; see index_name), creating the schema on
-    first use. Safe across processes (WAL)."""
+def connect(index: str | None = None, *, read_only: bool = False) -> sqlite3.Connection:
+    """Opens the index's database ($TLV_HOME/<index>.db; see index_name). The default creates
+    its schema and uses WAL. A read-only connection requires an existing index and never migrates it."""
     path = home() / f"{index_name(index)}.db"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=60, isolation_level=None)
+    if read_only:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=60, isolation_level=None)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(path, timeout=60, isolation_level=None)
+        db.execute("PRAGMA journal_mode = WAL")
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode = WAL")
     db.execute("PRAGMA foreign_keys = ON")
     db.execute("PRAGMA busy_timeout = 60000")
-    db.executescript(SCHEMA)
+    if not read_only:
+        db.executescript(SCHEMA)
     return db
 
 

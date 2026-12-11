@@ -39,8 +39,13 @@ commands:
       --max-gap S              most seconds between steps (default 12)
       --limit N                most results (default 10)
       --video ID               search only this video (repeatable)
+      --selected-only          one chosen video's visual index only; requires one --video and
+                               --modality visual; no named-person lookup, --then or --clock
       --clock W                only where the scoreboard shows this game time ("4th",
                                "Q4 2:00-0:00", "2nd half", "last 2 min")
+  image-search <query>         likely appearance matches among explicitly supplied local stills
+      --image PATH             one prepared still image (repeatable, at most 64; no folder scan)
+      --limit N                most results (default 5); no index or descriptions are created
   ask <video_id> <question>    ask the vision-language model about a video
       --from T --to T          only this window
       --schema JSON            JSON Schema the answer must follow
@@ -101,7 +106,7 @@ TEXT_OPTIONS = ("index", "title", "max-gap", "limit", "from", "to", "schema", "m
 TEXT_OPTIONS += ("min-confidence", "frame", "count", "session")
 TEXT_OPTIONS += ("clock",)
 LIST_OPTIONS = ("then", "modality", "video", "image", "at", "stage")
-FLAG_OPTIONS = ("json", "no-wait", "no-cut", "force", "strip")
+FLAG_OPTIONS = ("json", "no-wait", "no-cut", "force", "strip", "selected-only")
 FLAG_OPTIONS += ("cut",)
 TEXT_OPTIONS += ("music", "bpm", "order", "max-clips", "out")
 FLAG_OPTIONS += ("mute-video",)
@@ -227,6 +232,15 @@ def _search(args: list[str], v: Values) -> dict[str, Any]:
         limit=_whole(v.get("limit"), "limit"),
         video_ids=v.get("video"),
         clock=v.get("clock"),
+        selected_only=v.get("selected-only"),
+    )
+
+
+def _image_search(args: list[str], v: Values) -> dict[str, Any]:
+    return _present(
+        query=_words(args, "a scene description"),
+        images=_given(v.get("image"), "image"),
+        limit=_whole(v.get("limit"), "limit"),
     )
 
 
@@ -378,11 +392,19 @@ COMMANDS: dict[str, Command] = {
         reports_progress=True,
     ),
     "search": Command(
-        "tlv search <query> [--then STEP]... [--modality M]... [--max-gap S] [--limit N] [--video ID]... [--clock W]",
-        ("then", "modality", "max-gap", "limit", "video", "clock"),
+        "tlv search <query> [--then STEP]... [--modality M]... [--max-gap S] [--limit N] [--video ID]..."
+        " [--clock W] [--selected-only]",
+        ("then", "modality", "max-gap", "limit", "video", "clock", "selected-only"),
         _search,
         core.video_search,
         core.search_text,
+    ),
+    "image-search": Command(
+        "tlv image-search <query> --image PATH... [--limit N]",
+        ("image", "limit"),
+        _image_search,
+        core.image_search,
+        core.image_search_text,
     ),
     "ask": Command(
         "tlv ask <video_id> <question> [--from T] [--to T] [--schema JSON]",

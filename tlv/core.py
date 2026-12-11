@@ -320,11 +320,15 @@ def video_search(
     limit: int = 10,
     video_ids: list[str] | None = None,
     clock: str | None = None,
+    selected_only: bool = False,
 ) -> dict[str, Any]:
     """`modalities` limits the channels searched: visual, audio, transcription (default all).
-    `clock` limits the search to where the scoreboard shows that game time ("4th", "last 2 min")."""
+    `clock` limits the search to where the scoreboard shows that game time ("4th", "last 2 min").
+    `selected_only` requires one video and visual modality; it excludes collection-wide people lookups."""
     from tlv import agent
 
+    if selected_only and clock is not None:
+        raise ValueError("Selected scene search does not read collection-wide clock coverage.")
     shown = _clock_within(index, video_ids, clock) if clock else None
     with _selected(index):
         result = agent.search(
@@ -335,6 +339,7 @@ def video_search(
             max_gap=max_gap,
             modalities=modalities,
             within=shown["ranges"] if shown else None,
+            selected_only=selected_only,
         )
     return {**result, "clock": shown} if shown else result
 
@@ -350,6 +355,59 @@ def search_text(r: dict[str, Any]) -> str:
         )
         lines.extend(f"   {step['timecode']}  {step['step']} (rank {step['rank']})" for step in hit.get("steps", ()))
     return "\n".join(lines)
+
+
+def image_search(index: str, query: str, images: list[str], limit: int = 5) -> dict[str, Any]:
+    """Ranks only supplied local stills in the existing image/text space. No store, caption,
+    directory walk or persistent embedding is created. Callers retain the actual original."""
+    if not query.strip() or len(query) > 400 or not 1 <= limit <= 20 or not 1 <= len(images) <= 64:
+        raise ValueError("Use a description of 1 to 400 characters, 1 to 64 stills and 1 to 20 results.")
+    paths = [Path(value).resolve(strict=True) for value in images]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Each selected still must be named once.")
+    sizes = [path.stat().st_size for path in paths]
+    if any(not path.is_file() for path in paths) or any(size <= 0 or size > 32 << 20 for size in sizes):
+        raise ValueError("Each selected still must be a local regular file of at most 32 MiB.")
+    if sum(sizes) > 256 << 20:
+        raise ValueError("The selected stills exceed the 256 MiB input bound.")
+
+    from PIL import Image
+
+    from tlv import embed
+
+    def digest(path: Path) -> str:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    hashes = []
+    for path in paths:
+        with Image.open(path) as image:
+            if getattr(image, "n_frames", 1) != 1 or max(image.size) > 1024:
+                raise ValueError("Use one oriented still of at most 1024 pixels per edge for each selected original.")
+        hashes.append(digest(path))
+    with _selected(index):
+        [description] = embed.image_queries([query])
+        vectors = embed.images(paths)
+    if vectors.ndim != 2 or len(vectors) != len(paths) or vectors.shape[1:] != description.shape:
+        raise ValueError("The image reader returned a different set of samples.")
+    scores = vectors @ description
+    if not all(float("-inf") < float(score) < float("inf") for score in scores):
+        raise ValueError("The image reader returned an invalid similarity.")
+    if any(digest(path) != before for path, before in zip(paths, hashes, strict=True)):
+        raise ValueError("A selected sample changed during scene comparison.")
+    order = sorted(range(len(paths)), key=lambda n: (-float(scores[n]), str(paths[n])))[:limit]
+    return {
+        "query": query,
+        "examined": len(paths),
+        "results": [{"path": str(paths[n]), "sha256": hashes[n], "score": float(scores[n])} for n in order],
+    }
+
+
+def image_search_text(r: dict[str, Any]) -> str:
+    return "\n".join(
+        [f'compared {r["examined"]} selected stills; likely matches, not verified']
+        + [f'{hit["path"]} sha256={hit["sha256"]} similarity={hit["score"]}' for hit in r["results"]]
+    )
 
 
 def video_ask(
